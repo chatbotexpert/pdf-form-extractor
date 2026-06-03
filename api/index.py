@@ -69,6 +69,26 @@ async def extract_pdf_data(file: UploadFile = File(...)):
         # Read file contents into memory
         file_bytes = await file.read()
         
+        # Self-healing logic for common Power Automate / integration serialization issues:
+        # Case 1: Received JSON wrapper like {"$content-type": "...", "$content": "base64..."}
+        if file_bytes.strip().startswith(b"{"):
+            try:
+                import json
+                import base64
+                data_json = json.loads(file_bytes)
+                if "$content" in data_json:
+                    file_bytes = base64.b64decode(data_json["$content"])
+            except Exception:
+                pass
+        
+        # Case 2: Received raw base64 string (starts with 'JVBERi', the base64 for '%PDF')
+        elif file_bytes.strip().startswith(b"JVBERi"):
+            try:
+                import base64
+                file_bytes = base64.b64decode(file_bytes.strip())
+            except Exception:
+                pass
+                
         # Load PDF using pypdf
         reader = PdfReader(io.BytesIO(file_bytes))
         fields = reader.get_fields()
@@ -113,7 +133,13 @@ async def extract_pdf_data(file: UploadFile = File(...)):
             "data": ordered_extracted
         }
     except Exception as e:
+        # Sample the start of file_bytes to aid troubleshooting
+        sample = ""
+        try:
+            sample = file_bytes[:100].decode("utf-8", errors="replace")
+        except Exception:
+            sample = str(file_bytes[:100])
         raise HTTPException(
             status_code=500, 
-            detail=f"An error occurred while parsing the PDF: {str(e)}"
+            detail=f"An error occurred while parsing the PDF: {str(e)}. Data sample received: {sample}"
         )
